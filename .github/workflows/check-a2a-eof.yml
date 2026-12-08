@@ -1,0 +1,48 @@
+name: Check A2A empty-stream evaluation
+on:
+  push:
+    branches: [verify/a2a-eof-base, verify/a2a-eof-fixed]
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select source and the same regression fixture
+        run: |
+          cp .github/pf-probe/{verify-public.mjs,provider.test.ts} "$RUNNER_TEMP/"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+          cp "$RUNNER_TEMP/provider.test.ts" test/providers/a2a/provider.test.ts
+          cp "$RUNNER_TEMP/verify-public.mjs" verify-public.mjs
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install the locked dependencies on the disposable runner
+        id: deps
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Run shipped A2A evaluation against the loopback agent
+        run: node --import tsx ./verify-public.mjs ${{ github.ref_name == 'verify/a2a-eof-base' && 'baseline' || 'fixed' }}
+      - name: Verify all A2A provider regressions
+        if: success() || (failure() && steps.deps.outcome == 'success')
+        run: ./node_modules/.bin/vitest run test/providers/a2a/provider.test.ts
+      - name: Check formatting and lint of changed files
+        if: github.ref_name == 'verify/a2a-eof-fixed' && success()
+        run: ./node_modules/.bin/biome check src/providers/a2a/index.ts test/providers/a2a/provider.test.ts
