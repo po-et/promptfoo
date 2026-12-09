@@ -1,0 +1,59 @@
+name: Verify A2A 0.3 REST with the official Python SDK
+on:
+  push:
+    branches: ['verify/a2a-rest-03-*']
+permissions:
+  contents: read
+jobs:
+  interop:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify the exact production parent
+        run: |
+          cp -r .github/legacy-interop "$RUNNER_TEMP/"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install isolated verification dependencies on this runner
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sdk"
+          "$RUNNER_TEMP/sdk/bin/pip" install --disable-pip-version-check "a2a-sdk[http-server,grpc]==0.3.16" uvicorn
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Reproduce the malformed-content regression on the previous PR head
+        run: |
+          git restore --source=HEAD^ --worktree -- src/providers/a2a/index.ts src/providers/a2a/types.ts
+          set +e
+          ./node_modules/.bin/vitest run test/providers/a2a/provider.test.ts -t 'returns a provider error for malformed 0.3 content' --reporter=json --outputFile="$RUNNER_TEMP/red.json"
+          rc=$?
+          set -e
+          test "$rc" -eq 1
+          node -e 'const r=require(process.argv[1]);const a=r.testResults.flatMap(f=>f.assertionResults).filter(t=>t.status==="failed"); console.log(a.map(t=>[t.title,t.failureMessages])); if(a.length!==2||r.numPassedTests!==0||a.some(t=>!t.title.includes("malformed 0.3 content")||!t.failureMessages.join(" ").includes("undefined"))) process.exit(1)' "$RUNNER_TEMP/red.json"
+          git restore --source=HEAD --worktree -- src/providers/a2a/index.ts src/providers/a2a/types.ts
+          git diff --exit-code
+      - name: Compare Promptfoo and the official A2A client on real HTTP routes
+        env:
+          PROBE_MODE: ${{ contains(github.ref_name, '-base') && 'baseline' || 'fixed' }}
+        run: '"$RUNNER_TEMP/sdk/bin/python" "$RUNNER_TEMP/legacy-interop/verify-sdk.py" "$PROBE_MODE"'
+      - name: Run A2A provider, response transforms and lint
+        if: success() && contains(github.ref_name, '-fixed')
+        run: |
+          ./node_modules/.bin/vitest run test/providers/a2a/
+          ./node_modules/.bin/biome check src/providers/a2a/index.ts src/providers/a2a/types.ts test/providers/a2a/provider.test.ts
