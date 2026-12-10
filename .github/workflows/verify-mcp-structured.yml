@@ -1,0 +1,47 @@
+name: Verify MCP structured output through public evaluations
+on:
+  push:
+    branches: ['verify/mcp-structured-output-*']
+permissions:
+  contents: read
+jobs:
+  interop:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the exact production parent
+        run: |
+          cp -r .github/structured-interop "$RUNNER_TEMP/"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install isolated verification dependencies on this runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Compare the official MCP SDK with Promptfoo assertions over stdio
+        env:
+          PROBE_MODE: ${{ contains(github.ref_name, '-base') && 'baseline' || 'fixed' }}
+        run: './node_modules/.bin/tsx "$RUNNER_TEMP/structured-interop/verify-public.mjs" "$PROBE_MODE"'
+      - name: Run MCP provider regressions and format checks
+        if: success() && contains(github.ref_name, '-fixed')
+        run: |
+          ./node_modules/.bin/vitest run test/providers/mcp/
+          ./node_modules/.bin/biome check src/providers/mcp/transforms.ts test/providers/mcp/provider.test.ts
+          ./node_modules/.bin/prettier --check site/docs/providers/mcp.md
