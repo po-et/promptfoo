@@ -1268,6 +1268,12 @@
             }
           }
         },
+        "literalVars": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "disableVarExpansion": {
           "type": "boolean"
         },

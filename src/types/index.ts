@@ -987,6 +987,8 @@ export const TestCaseSchema = z.object({
       ...PromptConfigSchema.shape,
       ...OutputConfigSchema.shape,
       ...GradingConfigSchema.shape,
+      // Substitute these variables as data without interpreting their contents as templates.
+      literalVars: z.array(z.string()).optional(),
       // If true, do not expand arrays of variables into multiple eval cases.
       disableVarExpansion: z.boolean().optional(),
       // If true, do not include an implicit `_conversation` variable in the prompt.

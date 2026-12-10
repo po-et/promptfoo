@@ -253,7 +253,7 @@ function mergeProviderPromptConfig(
   promptConfig: Prompt['config'],
   testOptions: AtomicTestCase['options'],
 ): Prompt['config'] {
-  const { repeat: _repeat, ...providerOptions } = testOptions ?? {};
+  const { repeat: _repeat, literalVars: _literalVars, ...providerOptions } = testOptions ?? {};
   return {
     ...(promptConfig ?? {}),
     ...providerOptions,
@@ -408,8 +408,8 @@ async function renderRunEvalPrompt({
   vars: Vars;
 }): Promise<RenderedRunEvalPrompt> {
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
-    ? [getRedteamInjectVar(test, promptForRender, testSuite)]
-    : undefined;
+    ? [...(test.options?.literalVars ?? []), getRedteamInjectVar(test, promptForRender, testSuite)]
+    : test.options?.literalVars;
   const renderedPrompt = await renderPrompt(
     promptForRender,
     vars,
