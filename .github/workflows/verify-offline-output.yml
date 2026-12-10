@@ -1,0 +1,47 @@
+name: Verify recorded report name in offline eval
+on:
+  push:
+    branches: ['verify/recorded-offline-output-*', 'verify/offline-uri-*']
+permissions:
+  contents: read
+jobs:
+  interop:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select the exact production source parent
+        run: |
+          cp .github/offline-evaluation/verify-offline.mjs "$RUNNER_TEMP/verify-offline.mjs"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install verification dependencies on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Grade a recorded report name through the public CLI
+        env:
+          PROBE_MODE: ${{ contains(github.ref_name, '-base') && 'baseline' || 'fixed' }}
+        run: 'node "$RUNNER_TEMP/verify-offline.mjs" "$PROBE_MODE"'
+      - name: Run config and test case reader regressions on the candidate
+        if: success() && contains(github.ref_name, '-fixed')
+        run: ./node_modules/.bin/vitest run test/util/config/envReload.test.ts test/util/testCaseReader.test.ts
+      - name: Check config and test case reader changes
+        if: success() && contains(github.ref_name, '-fixed')
+        run: ./node_modules/.bin/biome check src/util/config/load.ts src/util/testCaseReader.ts test/util/config/envReload.test.ts test/util/testCaseReader.test.ts
