@@ -1,0 +1,47 @@
+name: Verify provider status through the MCP CLI
+on:
+  push:
+    branches: ['verify/mcp-provider-status-*']
+permissions:
+  contents: read
+jobs:
+  interop:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select the exact source commit
+        run: |
+          cp .github/offline-evaluation/verify-offline.mjs "$RUNNER_TEMP/verify-offline.mjs"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install the locked dependencies on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Compare MCP reports with real provider requests and responses
+        env:
+          PROBE_MODE: ${{ endsWith(github.ref_name, '-base') && 'baseline' || 'fixed' }}
+        run: node "$RUNNER_TEMP/verify-offline.mjs" "$PROBE_MODE"
+      - name: Run MCP provider and server regressions
+        if: ${{ !endsWith(github.ref_name, '-base') }}
+        run: ./node_modules/.bin/vitest run test/commands/mcp/tools/providers.test.ts test/commands/mcp/server.test.ts
+      - name: Check formatting and lint in the changed modules
+        if: ${{ !endsWith(github.ref_name, '-base') }}
+        run: ./node_modules/.bin/biome check src/commands/mcp/tools/testProvider.ts src/commands/mcp/tools/compareProviders.ts test/commands/mcp/tools/providers.test.ts
