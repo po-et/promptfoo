@@ -1,0 +1,51 @@
+name: Verify tool-call F1 thresholds in the CLI
+on:
+  push:
+    branches: ['verify/tool-call-f1-equality-*']
+permissions:
+  contents: read
+jobs:
+  exercise:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Select exact source
+        run: |
+          cp .github/offline-evaluation/verify-cli.mjs "$RUNNER_TEMP/verify-cli.mjs"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install locked dependencies on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          echo "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Grade recorded tool calls with the CLI
+        env:
+          MODE: ${{ endsWith(github.ref_name, '-base') && 'baseline' || 'fixed' }}
+        run: node "$RUNNER_TEMP/verify-cli.mjs" "$MODE"
+      - name: Test F1 and assertion aggregation
+        if: ${{ !endsWith(github.ref_name, '-base') }}
+        run: ./node_modules/.bin/vitest run test/assertions/toolCallF1.test.ts test/assertions/assertionsResult.test.ts test/assertions/runAssertions.test.ts test/assertions/trace.test.ts test/evaluator/assertions.test.ts
+      - name: Check style against the same upstream base
+        if: ${{ !endsWith(github.ref_name, '-base') }}
+        run: |
+          git update-ref refs/remotes/origin/main HEAD^
+          npm run l && npm run f
+          git diff --exit-code
