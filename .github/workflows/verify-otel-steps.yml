@@ -1,0 +1,55 @@
+name: Exercise real OTLP command grading
+on:
+  push:
+    branches: ['verify/otel-steps-*']
+permissions:
+  contents: read
+jobs:
+  exercise:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Select exact source
+        run: |
+          cp .github/offline-evaluation/verify-cli.mjs "$RUNNER_TEMP/verify-cli.mjs"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install locked dependencies on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          echo "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Verify array-valued process metadata does not hide a shell call
+        run: |
+          git diff --exit-code
+          node "$RUNNER_TEMP/verify-cli.mjs" fixed
+      - name: Confirm false negatives on upstream and check the four regressions without CI bail
+        run: |
+          file=src/assertions/trajectoryUtils.ts
+          git show "HEAD^:$file" > "$file"
+          trap 'git show "HEAD:$file" > "$file"' EXIT
+          git diff --quiet HEAD^ -- "$file"
+          node "$RUNNER_TEMP/verify-cli.mjs" old
+          result=0
+          ./node_modules/.bin/vitest run test/assertions/trajectory.test.ts -t 'as a command on a chat span|process metadata precedes' --bail=0 --reporter=json --outputFile="$RUNNER_TEMP/red.json" || result=$?
+          test "$result" = 1
+          node -e 'const p=require(process.env.RUNNER_TEMP+"/red.json");const a=p.testResults.flatMap(t=>t.assertionResults).filter(r=>r.status==="failed");console.log("EXPECTED_BASE_FAILURES",JSON.stringify(a.map(r=>[r.title,r.failureMessages[0].slice(0,110)])));if(a.length!==4)process.exit(1);'
+      - name: Ensure source is unchanged
+        run: git diff --exit-code
