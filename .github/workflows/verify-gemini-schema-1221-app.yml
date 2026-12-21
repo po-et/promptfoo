@@ -1,0 +1,45 @@
+name: Compare app compilation for shared MCP schema changes
+on:
+  push:
+    branches: ['verify/gemini-schema-1221-*']
+permissions:
+  contents: read
+jobs:
+  exercise:
+    if: github.repository == 'po-et/promptfoo'
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ['HEAD^', 'HEAD^^']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Select exact source
+        run: |
+          git switch --detach "${{ matrix.ref }}"
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Install locked dependencies on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          echo "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Isolate application build diagnostics
+        env:
+          VITE_TELEMETRY_DISABLED: '1'
+        run: npm run build:app
