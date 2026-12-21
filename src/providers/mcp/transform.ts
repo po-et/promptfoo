@@ -84,10 +84,15 @@ function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
   }
 
   const active = new Set<string>();
-  // Bound total expansion too: even an acyclic definition can reuse another many times.
-  let remaining = 128;
+  // Acyclic definitions can multiply in breadth or concatenate deeply nested schemas.
+  let expansions = 0;
+  let exceeded = false;
 
-  function visit(node: MCPToolInputSchema): MCPToolInputSchema {
+  function visit(node: MCPToolInputSchema, depth: number): MCPToolInputSchema {
+    if (exceeded || depth > 64) {
+      exceeded = true;
+      return node;
+    }
     if (!node || typeof node !== 'object' || Array.isArray(node) || (node !== root && node.$id)) {
       return node;
     }
@@ -96,7 +101,10 @@ function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
     if (typeof ref === 'string') {
       const match = /^#\/(\$defs|definitions)\/([\w.-]+)$/.exec(ref);
       const table = match && root[match[1]];
-      if (!match || !table || !Object.hasOwn(table, match[2]) || active.has(ref)) {
+      if (!match || !table || active.has(ref)) {
+        return node;
+      }
+      if (!Object.prototype.hasOwnProperty.call(table, match[2])) {
         return node;
       }
       // Don't replace schemas that impose sibling constraints alongside the reference.
@@ -107,12 +115,13 @@ function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
       if (!target || typeof target !== 'object' || Array.isArray(target)) {
         return node;
       }
-      remaining--;
-      if (remaining < 0) {
+      expansions++;
+      if (expansions > 128) {
+        exceeded = true;
         return node;
       }
       active.add(ref);
-      const expanded = visit(target);
+      const expanded = visit(target, depth + 1);
       active.delete(ref);
       return node.description === undefined
         ? expanded
@@ -122,17 +131,17 @@ function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
     const result = { ...node };
     if (node.properties && typeof node.properties === 'object') {
       result.properties = Object.fromEntries(
-        Object.entries(node.properties).map(([name, value]) => [name, visit(value)]),
+        Object.entries(node.properties).map(([name, value]) => [name, visit(value, depth + 1)]),
       );
     }
     if (node.items) {
-      result.items = visit(node.items);
+      result.items = visit(node.items, depth + 1);
     }
     return result;
   }
 
-  const expanded = visit(root);
-  return remaining < 0 ? root : expanded;
+  const expanded = visit(root, 0);
+  return exceeded ? root : expanded;
 }
 
 export function transformMCPToolsToGoogle(tools: MCPTool[]): GoogleTool[] {
