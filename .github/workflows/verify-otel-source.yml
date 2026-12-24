@@ -1,0 +1,65 @@
+name: Verify required tools after review
+on:
+  push:
+    branches: ['verify/otel-source-*']
+permissions:
+  contents: read
+jobs:
+  exercise:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 5
+          clean: false
+          persist-credentials: false
+      - name: Select exact source
+        run: |
+          cp .github/offline-evaluation/verify-cli.mjs "$RUNNER_TEMP/verify-cli.mjs"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install locked dependencies on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          echo "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Verify the two-file review change
+        run: |
+          test "$(git rev-parse 'HEAD^{tree}')" = '5cec6d803bd29daa1e00505d1c0185694ab2a41b'
+          test "$(git rev-parse HEAD^)" = '0383fd768f23a56b950691b3f241864f9bff0b6a'
+          git diff --exit-code HEAD^ HEAD -- src
+          git diff --stat HEAD^ HEAD
+          git update-ref refs/remotes/origin/main HEAD^
+          npm run l
+          npm run f
+          git diff --exit-code
+      - name: Check for a false positive on the original extractor
+        run: |
+          file=src/assertions/trajectoryUtils.ts
+          git show '48d7fa5a499cc085656485c9461fc1e28ec352ba:src/assertions/trajectoryUtils.ts' > "$file"
+          trap 'git show "HEAD:$file" > "$file"' EXIT
+          git diff --quiet '48d7fa5a499cc085656485c9461fc1e28ec352ba' -- "$file"
+          node "$RUNNER_TEMP/verify-cli.mjs" base
+          result=0
+          ./node_modules/.bin/vitest run test/assertions/trajectory.test.ts -t 'does not satisfy a required tool' --reporter=json --outputFile="$RUNNER_TEMP/required-red.json" || result=$?
+          test "$result" = 1
+          node -e 'const p=require(process.env.RUNNER_TEMP+"/required-red.json");const a=p.testResults.flatMap(t=>t.assertionResults).filter(r=>r.status==="failed");console.log("EXPECTED_ORIGINAL_FAILURE",JSON.stringify(a.map(r=>[r.title,r.failureMessages[0].slice(0,300)])));if(a.length!==1||!a[0].title.includes("required tool")||!a[0].failureMessages[0].includes("pass: true"))process.exit(1);'
+      - name: Verify the exact candidate on the CLI and the new assertion
+        run: |
+          git diff --exit-code
+          node "$RUNNER_TEMP/verify-cli.mjs"
+          ./node_modules/.bin/vitest run test/assertions/trajectory.test.ts -t 'does not satisfy a required tool' --reporter=verbose
