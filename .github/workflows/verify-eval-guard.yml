@@ -1,0 +1,63 @@
+name: Check offline replay after import consolidation
+on:
+  push:
+    branches: ['verify/eval-guard-*']
+permissions:
+  contents: read
+jobs:
+  exercise:
+    if: github.repository == 'po-et/promptfoo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      NPM_CONFIG_AUDIT: 'false'
+      NPM_CONFIG_FUND: 'false'
+      HUSKY: '0'
+      PROMPTFOO_DISABLE_TELEMETRY: '1'
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 3
+          clean: false
+          persist-credentials: false
+      - name: Select exact source
+        run: |
+          cp .github/offline-evaluation/verify-cli.mjs "$RUNNER_TEMP/verify-cli.mjs"
+          git switch --detach HEAD^
+          git rev-parse HEAD
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install locked dependencies on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          echo "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          "$RUNNER_TEMP/npm-cli/node_modules/.bin/npm" rebuild better-sqlite3
+      - name: Confirm scope and the existing provider export
+        run: |
+          test "$(git rev-parse 'HEAD^{tree}')" = "e2cf24e495b4c2578b57c912118939dfcf34f2d9"
+          test "$(git rev-parse HEAD^)" = "5b6bf1c526e6bd4e349097dac5e3a81fc0b95e7c"
+          git diff --stat HEAD^ HEAD
+          git diff --quiet HEAD^ HEAD -- architecture scripts src/types
+          ./node_modules/.bin/tsx -e "import assert from 'node:assert/strict';import {isApiProvider as reexport} from './src/types/index';import {isApiProvider} from './src/types/providers';assert.equal(typeof isApiProvider,'function');assert.equal(reexport,isApiProvider);console.log('Same provider guard binding')"
+      - name: Check architecture and exact reference count
+        run: |
+          npm run architecture:check
+          ./node_modules/.bin/tsx -e "import assert from 'node:assert/strict';import {readLayerConfig, computeCrossLayerEdges} from './scripts/architectureUtils';const root=process.cwd();const edge=computeCrossLayerEdges(root,readLayerConfig(root)).find(e=>e.from==='node'&&e.to==='legacy-contracts');console.log('node to legacy-contracts',edge?.count);assert.equal(edge?.count,100)"
+      - name: Exercise offline grading and loading external tests
+        if: always() && !cancelled()
+        run: |
+          node "$RUNNER_TEMP/verify-cli.mjs" fixed
+          ./node_modules/.bin/vitest run test/util/config/load.test.ts test/util/config/envReload.test.ts test/util/testCaseReader.test.ts test/util/sanitizer.test.ts test/util/output.test.ts --bail=0
+      - name: Check lint, formatting and types
+        if: always() && !cancelled()
+        run: |
+          git update-ref refs/remotes/origin/main HEAD^
+          npm run l
+          npm run f
+          git diff --exit-code
+          NODE_OPTIONS=--max-old-space-size=8192 npm run tsc
