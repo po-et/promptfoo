@@ -46,6 +46,9 @@ export function compileJsonSchema(
   const existing = ajv.getSchema(id);
   if (existing) {
     invariant(equals(existing.schema, schema), `Conflicting JSON schema already exists for ${id}`);
+    // A rejected parent can leave a named subschema in Ajv's registry.
+    // getSchema can compile that entry without checking the schema itself.
+    ajv.validateSchema(schema, true);
     return existing;
   }
 

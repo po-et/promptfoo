@@ -183,6 +183,23 @@ describe('OpenAI tools calls', () => {
     expect(await grade(inverseTools, [invalidToolCall], provider)).toMatchObject(invalidSchema);
   });
 
+  it('rejects a named subschema left behind by an invalid anonymous schema', async () => {
+    const child = {
+      ...lookup.parameters,
+      $id: 'https://example.test/invalid-child',
+      required: ['city', 'city'],
+    };
+    const parent = { type: 'object', definitions: { child } };
+    const provider = (parameters: object) =>
+      openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+    const invalidSchema = failureContaining('schema is invalid');
+
+    expect(await grade(tools, [toolCall], provider(parent))).toMatchObject(invalidSchema);
+    const direct = provider(child);
+    expect(await grade(tools, [toolCall], direct)).toMatchObject(invalidSchema);
+    expect(await grade(inverseTools, [invalidToolCall], direct)).toMatchObject(invalidSchema);
+  });
+
   it('rejects a conflicting rendered $id even under negation', async () => {
     const parameters = { ...lookup.parameters, $id: 'https://example.test/rendered-lookup' };
     const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
